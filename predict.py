@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+
 import argparse
 import os
 import warnings
@@ -297,17 +297,19 @@ def main():
         test_raw = pd.read_csv(test_path, na_values=['', 'NA', 'NaN', 'null', 'None'])
         if 'project_id' in test_raw.columns:
             test_project_ids = test_raw['project_id'].values.copy()
-    train_raw['__is_train__'] = 1
+    n_train = len(train_raw)
+    n_test = len(test_raw) if test_raw is not None else 0
     if test_raw is not None:
-        test_raw['__is_train__'] = 0
         full = pd.concat([train_raw, test_raw], ignore_index=True)
     else:
         full = train_raw.copy()
     full, target = load_and_filter(full, target_hint=args.target)
     full, _, _ = parse_columns(full, target)
-    train_mask = full['__is_train__'] == 1
-    test_mask = full['__is_train__'] == 0
-    full = full.drop(columns=['__is_train__'])
+    train_mask = pd.Series(False, index=full.index)
+    train_mask.iloc[:n_train] = True
+    test_mask = pd.Series(False, index=full.index)
+    if n_test:
+        test_mask.iloc[n_train:n_train + n_test] = True
     if args.eda:
         run_eda(full[train_mask].dropna(subset=[target]), target)
         return
@@ -342,7 +344,7 @@ def main():
     for k, w in weights.items():
         print(f'  {k:<10} weight={w:.3f}  OOF RMSLE={rmses[k]:.4f}')
     final_oof = sum(weights[k] * oofs[k] for k in weights)
-    rmsle = root_mean_squared_log_error(np.expm1(y), np.expm1(final_oof).clip(min=0))
+    rmsle = root_mean_squared_log_error(np.expm1(y), np.expm1(final_oof).clip(0.1, 200))
     print(f'\n{"="*50}')
     print(f'FINAL OOF RMSLE (sklearn): {rmsle:.4f}')
     print(f'  vs. constant predictor:   0.9620')
@@ -352,13 +354,13 @@ def main():
         'true_log1p_hours': y.values,
         'pred_log1p_hours': final_oof,
         'true_hours': np.expm1(y).values,
-        'pred_hours': np.expm1(final_oof).clip(min=0),
+        'pred_hours': np.expm1(final_oof).clip(0.1, 200),
     })
     oof_out.to_csv(args.oof_output, index=False)
     print(f'Wrote {len(oof_out)} OOF predictions → {args.oof_output}')
     if X_test is not None and test_project_ids is not None:
         final_test_log = sum(weights[k] * test_preds[k] for k in weights)
-        final_test_hours = np.expm1(final_test_log).clip(min=0)
+        final_test_hours = np.expm1(final_test_log).clip(0.1, 200)
         submission = pd.DataFrame({
             'project_id': test_project_ids,
             'hours_spent': final_test_hours,
