@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 
-CONSTANT_HOURS = 6.0
+CONSTANT_HOURS = 12.0
 
 here = os.path.dirname(os.path.abspath(__file__))
 test = pd.read_csv(os.path.join(here, "test.csv") if os.path.exists(os.path.join(here, "test.csv")) else "test.csv")
