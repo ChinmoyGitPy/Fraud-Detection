@@ -28,11 +28,12 @@ BOOLS = [
 _TF = {"true": 1.0, "yes": 1.0, "1": 1.0, "false": 0.0, "no": 0.0, "0": 0.0}
 
 # Blend weights (log space). Filled in from `python predict.py --cv`.
-WEIGHTS = {"lgb": 0.27, "cat6": 0.20, "cat4": 0.04, "xgb": 0.08, "et": 0.24, "ridge": 0.17}
+WEIGHTS = {"lgb": 0.28, "cat6": 0.14, "et": 0.24, "ridge": 0.11, "mlp": 0.23}
 
 # Iteration counts picked from early-stopping CV (lr noted per model).
 N_LGB, N_CAT, N_XGB = 450, 900, 500
 SEEDS_FINAL = (0, 1, 2)
+SEED_BASE = 100                   # CV fold seeds start here (override with --seed-base)
 
 
 # ----------------------------------------------------------------------------
@@ -235,10 +236,25 @@ def fit_predict(name, fr, Xtr, ytr, Xte, seed):
         sc = StandardScaler().fit(A)
         m = Ridge(alpha=300.0).fit(sc.transform(A), ytr)
         return m.predict(sc.transform(B))
+    if name == "mlp":
+        from sklearn.neural_network import MLPRegressor
+        from sklearn.preprocessing import StandardScaler
+        A, B = fr.dense(Xtr), fr.dense(Xte)
+        skewed = [c for c in A.columns if A[c].min() >= 0 and A[c].skew() > 2]
+        A, B = A.copy(), B.copy()
+        A[skewed] = np.log1p(A[skewed])
+        B[skewed] = np.log1p(B[skewed].clip(lower=0))
+        sc = StandardScaler().fit(A)
+        A, B = np.clip(sc.transform(A), -6, 6), np.clip(sc.transform(B), -6, 6)
+        outs = [MLPRegressor(hidden_layer_sizes=(128, 64), alpha=1.0, learning_rate_init=1e-3, max_iter=400,
+                             early_stopping=True, validation_fraction=0.15, n_iter_no_change=15,
+                             random_state=seed * 100 + k).fit(A, ytr).predict(B) for k in range(5)]
+        return np.mean(outs, axis=0)
     raise ValueError(name)
 
 
-MEMBERS = ["lgb", "cat6", "cat4", "xgb", "et", "ridge"]
+# cat4 and xgb are still implemented in fit_predict but get ~0 weight in CV, so they are not run
+MEMBERS = ["lgb", "cat6", "et", "ridge", "mlp"]
 DETERMINISTIC = {"ridge"}          # no point averaging seeds
 
 
@@ -281,7 +297,7 @@ def run_cv(train_path, repeats, folds):
     strat = df["hours_bucket"] if "hours_bucket" in df else pd.qcut(y, 4, labels=False)
     oofs = {m: np.zeros((repeats, len(df))) for m in MEMBERS}
     for r in range(repeats):
-        for k, (tr, va) in enumerate(StratifiedKFold(folds, shuffle=True, random_state=100 + r).split(X, strat)):
+        for k, (tr, va) in enumerate(StratifiedKFold(folds, shuffle=True, random_state=SEED_BASE + r).split(X, strat)):
             p = predict_members(X.iloc[tr], y[tr], X.iloc[va], seeds=(r,))
             for m, v in p.items():
                 oofs[m][r, va] = v
@@ -314,7 +330,9 @@ def main():
     ap.add_argument("--cv", action="store_true")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--seed-base", type=int, default=100)
     a = ap.parse_args()
+    globals()["SEED_BASE"] = a.seed_base
 
     def find(p, default):
         for cand in ([p] if p else []) + [default, os.path.join(HERE, default)]:
